@@ -1,19 +1,28 @@
 package com.hkm.antigravity.ui.components
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Bundle
 import android.os.Environment
 import android.provider.OpenableColumns
+import android.view.MenuItem
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.InputContentInfo
 import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import android.widget.EditText
 import android.widget.Toast
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -58,6 +67,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.hkm.antigravity.browser.AppNotificationHelper
+import com.hkm.antigravity.browser.ClipboardImageHelper
 import com.hkm.antigravity.browser.GeckoRuntimeHolder
 import com.hkm.antigravity.ui.theme.AppMotion
 import com.hkm.antigravity.ui.theme.appleScaleOnPress
@@ -69,6 +79,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.BasicSelectionActionDelegate
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
@@ -83,7 +94,8 @@ class BrowserController(
     private val goBackAction: () -> Unit,
     private val goForwardAction: () -> Unit,
     private val reloadAction: () -> Unit,
-    private val loadHomeAction: (String) -> Unit
+    private val loadHomeAction: (String) -> Unit,
+    private val pasteClipboardImageAction: () -> Unit = {}
 ) {
     fun canGoBack(): Boolean = canGoBackProvider()
     fun canGoForward(): Boolean = canGoForwardProvider()
@@ -91,6 +103,125 @@ class BrowserController(
     fun goForward() = goForwardAction()
     fun reload() = reloadAction()
     fun loadHome(homeUrl: String) = loadHomeAction(homeUrl)
+    fun pasteClipboardImage() = pasteClipboardImageAction()
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun isTrustedAntigravityUri(uriString: String?): Boolean {
+    if (uriString.isNullOrBlank()) return false
+    val host = runCatching { Uri.parse(uriString).host?.lowercase() }.getOrNull() ?: return false
+    return host == "antigravity.google" ||
+        host == "antigravity.google.com" ||
+        host.endsWith(".antigravity.google.com") ||
+        host == "antigravity.static.usercontent.goog"
+}
+
+private class AntigravityGeckoView(
+    context: Context,
+    private val onCommitContentImage: (InputContentInfo, Int) -> Unit,
+    private val onPasteClipboardImage: () -> Unit
+) : GeckoView(context) {
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val baseIc = super.onCreateInputConnection(outAttrs) ?: return null
+        val mimes = EditorInfoCompat.getContentMimeTypes(outAttrs).toMutableList()
+        for (mime in listOf("image/png", "image/jpeg", "image/gif", "image/webp", "image/*")) {
+            if (mime !in mimes) mimes.add(mime)
+        }
+        EditorInfoCompat.setContentMimeTypes(outAttrs, mimes.toTypedArray())
+
+        return object : InputConnectionWrapper(baseIc, false) {
+            override fun commitContent(
+                inputContentInfo: InputContentInfo,
+                flags: Int,
+                opts: Bundle?
+            ): Boolean {
+                val hasImage = (0 until inputContentInfo.description.mimeTypeCount).any { idx ->
+                    inputContentInfo.description.getMimeType(idx).startsWith("image/", ignoreCase = true)
+                }
+                if (hasImage) {
+                    onCommitContentImage(inputContentInfo, flags)
+                    return true
+                }
+                return super.commitContent(inputContentInfo, flags, opts)
+            }
+
+            override fun performContextMenuAction(id: Int): Boolean {
+                if (id == android.R.id.paste &&
+                    ClipboardImageHelper.hasClipboardImage(context) &&
+                    !ClipboardImageHelper.clipboardHasNonEmptyText(context)
+                ) {
+                    onPasteClipboardImage()
+                    return true
+                }
+                return super.performContextMenuAction(id)
+            }
+        }
+    }
+}
+
+private class AntigravitySelectionActionDelegate(
+    activity: Activity,
+    private val onPasteClipboardImage: () -> Unit
+) : BasicSelectionActionDelegate(activity, true) {
+
+    companion object {
+        private const val ACTION_PASTE_IMAGE = "com.hkm.antigravity.PASTE_IMAGE"
+    }
+
+    override fun getAllActions(): Array<String> = super.getAllActions() + ACTION_PASTE_IMAGE
+
+    override fun isActionAvailable(id: String): Boolean {
+        val editable = ((mSelection?.flags ?: 0) and
+            GeckoSession.SelectionActionDelegate.FLAG_IS_EDITABLE) != 0
+        if (id == ACTION_PASTE_IMAGE) {
+            return editable && ClipboardImageHelper.hasClipboardImage(mActivity)
+        }
+        if (id == GeckoSession.SelectionActionDelegate.ACTION_PASTE && editable) {
+            return super.isActionAvailable(id) || ClipboardImageHelper.hasClipboardImage(mActivity)
+        }
+        return super.isActionAvailable(id)
+    }
+
+    override fun prepareAction(id: String, item: MenuItem) {
+        if (id == ACTION_PASTE_IMAGE) {
+            item.setTitle("Paste image")
+            return
+        }
+        super.prepareAction(id, item)
+    }
+
+    override fun performAction(id: String, item: MenuItem): Boolean {
+        if (id == ACTION_PASTE_IMAGE) {
+            onPasteClipboardImage()
+            clearSelection()
+            return true
+        }
+        if (id == GeckoSession.SelectionActionDelegate.ACTION_PASTE &&
+            ClipboardImageHelper.hasClipboardImage(mActivity) &&
+            !ClipboardImageHelper.clipboardHasNonEmptyText(mActivity)
+        ) {
+            onPasteClipboardImage()
+            clearSelection()
+            return true
+        }
+        return super.performAction(id, item)
+    }
+
+    override fun onShowClipboardPermissionRequest(
+        session: GeckoSession,
+        permission: GeckoSession.SelectionActionDelegate.ClipboardPermission
+    ): GeckoResult<AllowOrDeny>? {
+        if (isTrustedAntigravityUri(permission.uri)) {
+            return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+        }
+        return super.onShowClipboardPermissionRequest(session, permission)
+    }
 }
 
 private class GeckoHolder {
@@ -468,7 +599,9 @@ private fun openUrlExternally(context: Context, targetUrl: String) {
 }
 
 private fun createPermissionDelegate(
-    notificationsEnabledProvider: () -> Boolean
+    context: Context,
+    notificationsEnabledProvider: () -> Boolean,
+    onRequestAndroidPermissions: (Array<String>, (Boolean) -> Unit) -> Unit
 ): GeckoSession.PermissionDelegate {
     return object : GeckoSession.PermissionDelegate {
         override fun onContentPermissionRequest(
@@ -485,7 +618,8 @@ private fun createPermissionDelegate(
                 GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS,
                 GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
                 GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE,
-                GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ->
+                GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE,
+                GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS ->
                     GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
                 else -> GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
             }
@@ -497,7 +631,57 @@ private fun createPermissionDelegate(
             permissions: Array<out String>?,
             callback: GeckoSession.PermissionDelegate.Callback
         ) {
-            callback.reject()
+            val list = permissions?.filter { it.isNotBlank() }?.toTypedArray()
+            if (list == null || list.isEmpty()) {
+                callback.grant()
+                return
+            }
+            onRequestAndroidPermissions(list) { granted ->
+                if (granted) callback.grant() else callback.reject()
+            }
+        }
+
+        override fun onMediaPermissionRequest(
+            session: GeckoSession,
+            uri: String,
+            video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+            audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+            callback: GeckoSession.PermissionDelegate.MediaCallback
+        ) {
+            val preferredAudio = audio?.firstOrNull {
+                it.source == GeckoSession.PermissionDelegate.MediaSource.SOURCE_MICROPHONE
+            } ?: audio?.firstOrNull()
+            val preferredVideo = video?.firstOrNull()
+
+            if (preferredAudio == null && preferredVideo == null) {
+                callback.reject()
+                return
+            }
+
+            if (preferredVideo == null && preferredAudio != null && isTrustedAntigravityUri(uri)) {
+                callback.grant(null, preferredAudio)
+                return
+            }
+
+            val host = runCatching { Uri.parse(uri).host }.getOrNull() ?: uri
+            val needs = buildList {
+                if (preferredVideo != null) add("camera")
+                if (preferredAudio != null) add("microphone")
+            }.joinToString(" and ")
+
+            AlertDialog.Builder(context)
+                .setTitle("Permission Request")
+                .setMessage("Allow $host to access your $needs?")
+                .setPositiveButton("Allow") { _, _ ->
+                    callback.grant(preferredVideo, preferredAudio)
+                }
+                .setNegativeButton("Deny") { _, _ ->
+                    callback.reject()
+                }
+                .setOnCancelListener {
+                    callback.reject()
+                }
+                .show()
         }
     }
 }
@@ -517,7 +701,8 @@ fun GeckoBrowserContainer(
     onTitleChange: (String) -> Unit,
     onUrlChange: (String) -> Unit,
     onRendererCrashed: () -> Unit,
-    onLaunchFilePicker: (Intent, (Array<Uri>?) -> Unit) -> Boolean
+    onLaunchFilePicker: (Intent, (Array<Uri>?) -> Unit) -> Boolean,
+    onRequestAndroidPermissions: (Array<String>, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) }
 ) {
     val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
@@ -540,6 +725,7 @@ fun GeckoBrowserContainer(
     val currentOnUrlChange by rememberUpdatedState(onUrlChange)
     val currentOnRendererCrashed by rememberUpdatedState(onRendererCrashed)
     val currentOnLaunchFilePicker by rememberUpdatedState(onLaunchFilePicker)
+    val currentOnRequestAndroidPermissions by rememberUpdatedState(onRequestAndroidPermissions)
 
     LaunchedEffect(notificationsEnabled) {
         AppNotificationHelper.notificationsEnabled = notificationsEnabled
@@ -585,6 +771,40 @@ fun GeckoBrowserContainer(
         val msg = buildConfigJson()
         activePorts.forEach { port ->
             runCatching { port.postMessage(msg) }
+        }
+    }
+
+    fun postPastedImage(payload: ClipboardImageHelper.PastedImagePayload) {
+        val msg = payload.toBridgeMessage()
+        activePorts.forEach { port ->
+            runCatching { port.postMessage(msg) }
+        }
+        Toast.makeText(context, "Đã dán ảnh: ${payload.fileName}", Toast.LENGTH_SHORT).show()
+    }
+
+    fun pasteFromSystemClipboard() {
+        uploadScope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                ClipboardImageHelper.readClipboardImage(context.applicationContext)
+            }
+            if (payload != null) {
+                postPastedImage(payload)
+            } else {
+                Toast.makeText(context, "Clipboard hiện không có ảnh.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun pasteFromInputContent(info: InputContentInfo, flags: Int) {
+        uploadScope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                ClipboardImageHelper.readInputContent(context.applicationContext, info, flags)
+            }
+            if (payload != null) {
+                postPastedImage(payload)
+            } else {
+                Toast.makeText(context, "Không thể đọc ảnh đã dán.", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -803,7 +1023,15 @@ fun GeckoBrowserContainer(
                 holder.mainSession = session
                 holder.appliedDesktopMode = currentIsDesktopMode
 
-                val gv = GeckoView(viewContext).apply {
+                val gv = AntigravityGeckoView(
+                    context = viewContext,
+                    onCommitContentImage = { info, flags ->
+                        pasteFromInputContent(info, flags)
+                    },
+                    onPasteClipboardImage = {
+                        pasteFromSystemClipboard()
+                    }
+                ).apply {
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -812,13 +1040,28 @@ fun GeckoBrowserContainer(
                 }
                 holder.view = gv
 
+                val activity = viewContext.findActivity()
+                val selectionActionDelegate = activity?.let {
+                    AntigravitySelectionActionDelegate(it) {
+                        pasteFromSystemClipboard()
+                    }
+                }
                 val promptDelegate = createPromptDelegate(viewContext) { intent, cb ->
                     currentOnLaunchFilePicker(intent, cb)
                 }
-                val permissionDelegate = createPermissionDelegate { currentNotificationsEnabled }
+                val permissionDelegate = createPermissionDelegate(
+                    context = viewContext,
+                    notificationsEnabledProvider = { currentNotificationsEnabled },
+                    onRequestAndroidPermissions = { perms, cb ->
+                        currentOnRequestAndroidPermissions(perms, cb)
+                    }
+                )
 
                 session.promptDelegate = promptDelegate
                 session.permissionDelegate = permissionDelegate
+                if (selectionActionDelegate != null) {
+                    session.selectionActionDelegate = selectionActionDelegate
+                }
 
                 session.progressDelegate = object : GeckoSession.ProgressDelegate {
                     override fun onPageStart(session: GeckoSession, url: String) {
@@ -930,6 +1173,9 @@ fun GeckoBrowserContainer(
                         val child = GeckoSession(createSessionSettings(accountId, currentIsDesktopMode))
                         child.promptDelegate = promptDelegate
                         child.permissionDelegate = permissionDelegate
+                        if (selectionActionDelegate != null) {
+                            child.selectionActionDelegate = selectionActionDelegate
+                        }
 
                         child.progressDelegate = object : GeckoSession.ProgressDelegate {
                             override fun onPageStart(s: GeckoSession, url: String) {
@@ -1063,6 +1309,9 @@ fun GeckoBrowserContainer(
                             closePopupSession()
                             holder.lastRequestedUrl = homeUrl
                             holder.mainSession?.loadUri(homeUrl)
+                        },
+                        pasteClipboardImageAction = {
+                            pasteFromSystemClipboard()
                         }
                     )
                 )

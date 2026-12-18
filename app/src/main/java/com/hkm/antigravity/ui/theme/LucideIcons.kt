@@ -35,4 +35,5 @@ object Lucide {
     val ClearAccount = Icons.Rounded.PersonOff
     val Notifications = Icons.Rounded.Notifications
     val Lock = Icons.Rounded.Lock
+    val PasteImage = Icons.Rounded.ContentPaste
 }

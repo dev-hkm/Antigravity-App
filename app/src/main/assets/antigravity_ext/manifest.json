@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Antigravity Native Bridge",
-  "version": "1.11.0",
-  "description": "Mobile layout polish, theme sync, effort picker, and auto-connect integration for Antigravity.",
+  "version": "1.14.0",
+  "description": "Mobile layout polish, theme sync, voice & file-viewer ergonomics, clipboard image paste, and auto-connect integration for Antigravity.",
   "browser_specific_settings": {
     "gecko": {
       "id": "antigravity@hkm.local"
@@ -13,9 +13,13 @@
     "nativeMessagingFromContent",
     "geckoViewAddons"
   ],
+  "web_accessible_resources": [
+    "page_paste.js"
+  ],
   "content_scripts": [
     {
       "matches": [
+        "https://antigravity.google/*",
         "https://antigravity.google.com/*",
         "https://*.antigravity.google.com/*",
         "https://antigravity.static.usercontent.goog/*"

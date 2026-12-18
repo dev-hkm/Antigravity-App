@@ -142,6 +142,16 @@ fun MainScreen(
         }
     }
 
+    var pendingRuntimePermissionCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    val runtimePermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val cb = pendingRuntimePermissionCallback
+        pendingRuntimePermissionCallback = null
+        val allGranted = grants.isNotEmpty() && grants.values.all { it }
+        cb?.invoke(allGranted)
+    }
+
     LaunchedEffect(settings.enableNotifications) {
         AppNotificationHelper.notificationsEnabled = settings.enableNotifications
         if (
@@ -217,6 +227,16 @@ fun MainScreen(
                     } catch (_: Exception) {
                         pendingFileCallback = null
                         false
+                    }
+                },
+                onRequestAndroidPermissions = { permissions, callback ->
+                    pendingRuntimePermissionCallback?.invoke(false)
+                    pendingRuntimePermissionCallback = callback
+                    try {
+                        runtimePermissionsLauncher.launch(permissions)
+                    } catch (_: Exception) {
+                        pendingRuntimePermissionCallback = null
+                        callback(false)
                     }
                 }
             )
@@ -325,6 +345,9 @@ fun MainScreen(
             onGoForward = { browserController?.goForward() },
             onGoHome = {
                 browserController?.loadHome(activeAccount?.url ?: AccountRepository.DEFAULT_REMOTE_URL)
+            },
+            onPasteImage = {
+                browserController?.pasteClipboardImage()
             },
             onUpdateKeepScreenOn = { enabled ->
                 settingsRepository.setKeepScreenOn(enabled)

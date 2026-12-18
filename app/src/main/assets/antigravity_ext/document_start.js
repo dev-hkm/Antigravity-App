@@ -87,8 +87,124 @@
         }, 10000);
     }
 
+    function installPagePasteBridge() {
+        try {
+            var parent = document.head || document.documentElement;
+            if (!parent || document.getElementById('__anti_page_paste_script')) return;
+            if (typeof browser !== 'undefined' && browser.runtime && browser.runtime.getURL) {
+                var s = document.createElement('script');
+                s.id = '__anti_page_paste_script';
+                s.src = browser.runtime.getURL('page_paste.js');
+                s.onload = function () { s.remove(); };
+                s.onerror = function () { s.remove(); };
+                parent.appendChild(s);
+            }
+        } catch (e) {}
+    }
+
+    function base64ToBytes(b64) {
+        var bin = atob(b64);
+        var len = bin.length;
+        var out = new Uint8Array(len);
+        for (var i = 0; i < len; i++) {
+            out[i] = bin.charCodeAt(i);
+        }
+        return out;
+    }
+
+    function findEditableTargetInDoc(doc) {
+        var ae = doc.activeElement;
+        if (ae && ae.tagName === 'IFRAME') return null;
+        if (ae && ae !== doc.body && ae !== doc.documentElement) {
+            if (
+                ae.tagName === 'TEXTAREA' ||
+                (ae.tagName === 'INPUT' && ae.type !== 'hidden' && ae.type !== 'checkbox' && ae.type !== 'radio') ||
+                ae.isContentEditable
+            ) {
+                return ae;
+            }
+        }
+        var selectors = [
+            'textarea[data-testid*="prompt"]',
+            'textarea[placeholder*="Ask"]',
+            'textarea',
+            '[contenteditable="true"][role="textbox"]',
+            '[contenteditable="true"]'
+        ];
+        for (var i = 0; i < selectors.length; i++) {
+            var nodes = doc.querySelectorAll(selectors[i]);
+            for (var j = 0; j < nodes.length; j++) {
+                var el = nodes[j];
+                if (el.offsetParent !== null && !el.disabled && el.getAttribute('aria-disabled') !== 'true') {
+                    return el;
+                }
+            }
+        }
+        return null;
+    }
+
+    function dispatchPasteInPageRealm(payload) {
+        if (!payload || !payload.base64) return false;
+        var pageWin = window.wrappedJSObject;
+        if (pageWin && pageWin.__antiPagePasteV1140) {
+            window.dispatchEvent(new CustomEvent('__antigravity_paste_image', {
+                detail: JSON.stringify(payload)
+            }));
+            return true;
+        }
+        if (pageWin && pageWin.DataTransfer && pageWin.File && pageWin.ClipboardEvent && typeof cloneInto === 'function') {
+            try {
+                var target = findEditableTargetInDoc(document);
+                if (!target) return false;
+                var rawTarget = target.wrappedJSObject || target;
+                var mimeType = payload.mimeType || 'image/png';
+                var fileName = payload.fileName || ('pasted_' + Date.now() + '.png');
+                var rawBytes = base64ToBytes(payload.base64);
+                var pageBytes = new pageWin.Uint8Array(rawBytes.length);
+                for (var i = 0; i < rawBytes.length; i++) {
+                    pageBytes[i] = rawBytes[i];
+                }
+                var fileParts = cloneInto([pageBytes], pageWin, { wrapReflectors: true });
+                var fileOpts = cloneInto({ type: mimeType, lastModified: Date.now() }, pageWin);
+                var file = new pageWin.File(fileParts, fileName, fileOpts);
+                var dt = new pageWin.DataTransfer();
+                dt.items.add(file);
+
+                if (document.activeElement !== target && typeof rawTarget.focus === 'function') {
+                    rawTarget.focus(cloneInto({ preventScroll: true }, pageWin));
+                }
+
+                var evtInit = cloneInto({
+                    bubbles: true,
+                    cancelable: true,
+                    clipboardData: dt
+                }, pageWin, { wrapReflectors: true });
+                var pasteEvt = new pageWin.ClipboardEvent('paste', evtInit);
+                if (!pasteEvt.clipboardData || !pasteEvt.clipboardData.files || !pasteEvt.clipboardData.files.length) {
+                    try {
+                        pageWin.Object.defineProperty(pasteEvt, 'clipboardData', cloneInto({
+                            configurable: true,
+                            value: dt
+                        }, pageWin, { wrapReflectors: true }));
+                    } catch (ignored) {}
+                }
+                rawTarget.dispatchEvent(pasteEvt);
+                return true;
+            } catch (e) {}
+        }
+        installPagePasteBridge();
+        window.dispatchEvent(new CustomEvent('__antigravity_paste_image', {
+            detail: JSON.stringify(payload)
+        }));
+        return true;
+    }
+
     function applyConfig(next) {
         if (!next || typeof next !== 'object') return;
+        if (next.type === 'pasteImage') {
+            dispatchPasteInPageRealm(next);
+            return;
+        }
         if (typeof next.isWebDark === 'boolean') {
             config.isWebDark = next.isWebDark;
             applyTheme(next.isWebDark);
@@ -136,6 +252,7 @@
     }
 
     function onDomReady() {
+        installPagePasteBridge();
         applyTheme(config.isWebDark);
         applyViewport();
         runAutoConnect();

@@ -114,7 +114,17 @@ body {
 [data-sidebar-scroll-container="true"],
 [data-testid="conversation-list-sidebar"],
 [data-testid="conversation-view"],
-[data-bottom-sheet-popup] .overflow-y-auto {
-  overscroll-behavior-y: contain;
+[data-bottom-sheet-popup] .overflow-y-auto,
+[role="dialog"] .overflow-y-auto,
+[role="dialog"] .overflow-auto,
+pre {
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 767px) {
+  [role="dialog"] pre,
+  [role="dialog"] code {
+    max-width: 100%;
+  }
 }

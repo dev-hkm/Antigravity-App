@@ -52,6 +52,7 @@ fun SettingsBottomSheet(
     onGoBack: () -> Unit = {},
     onGoForward: () -> Unit = {},
     onGoHome: () -> Unit = {},
+    onPasteImage: () -> Unit = {},
     onUpdateKeepScreenOn: (Boolean) -> Unit = {},
     onUpdateNotifications: (Boolean) -> Unit = {},
     onOpenInExternalBrowser: () -> Unit = {},
@@ -405,6 +406,43 @@ fun SettingsBottomSheet(
                                     Toast.makeText(context, "URL copied", Toast.LENGTH_SHORT).show()
                                 }
                             )
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .appleScaleOnPress(pressedScale = 0.97f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onDismiss()
+                                    onPasteImage()
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.PasteImage,
+                                    contentDescription = "Paste Clipboard Image",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Paste Clipboard Image into Input",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }
